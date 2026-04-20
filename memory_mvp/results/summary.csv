@@ -1,0 +1,4 @@
+method,budget,n,accuracy_em,f1,avg_input_tokens,avg_latency_ms,predictions_file
+full_context,all,3,1.0,1.0,62.67,1.0,results/predictions_full_context_kall.jsonl
+recency_topk,2,3,1.0,1.0,58.33,1.0,results/predictions_recency_topk_k2.jsonl
+recency_topk,3,3,1.0,1.0,62.67,1.0,results/predictions_recency_topk_k3.jsonl

@@ -1,0 +1,2 @@
+method,budget,n,accuracy_em,f1,avg_input_tokens,avg_latency_ms
+recency_topk,2,3,1.0,1.0,58.33,1.0
