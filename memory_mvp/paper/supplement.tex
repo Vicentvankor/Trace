@@ -1,0 +1,259 @@
+\documentclass{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{graphicx}
+\usepackage{hyperref}
+\usepackage[margin=1in]{geometry}
+
+\title{Supplementary Material:\\When Long Context Is Not Memory}
+\author{Anonymous Authors}
+\date{}
+
+\begin{document}
+\maketitle
+
+\section{Supplement Overview}
+
+This supplement formalizes the evidence-code interface, experimental protocol, artifact map, qualitative cases, and reviewer-risk controls for TRACE.
+The main paper reports the central held-out LongMemEval-S500 results; the supplement is organized around the evidence needed to audit those claims rather than around the historical order in which experiments were run.
+
+\paragraph{Core claim.}
+Long-horizon assistant memory is not only a retrieval-depth problem.
+Under a fixed token budget, the system must compile raw memories into a reader-usable intermediate representation:
+\[
+E_z=(z,\mathcal{S}_z,\mathcal{A}_z,\mathcal{R}_z,\mathcal{N}_z).
+\]
+Here $z$ is the inferred memory operation, $\mathcal{S}_z$ are operation-specific slots, $\mathcal{A}_z$ are answer-supporting memories, $\mathcal{R}_z$ are stale/conflicting/redundant/distracting alternatives to suppress, and $\mathcal{N}_z$ records required evidence that is missing.
+The prompt is only a rendering of this object.
+
+\section{Compiled Evidence Schemas}
+
+TRACE treats assistant memory as reader-calibrated evidence coding.
+Different query operations require different evidence schemas; a relevant raw memory list is insufficient when the reader must also infer stale updates, temporal order, aggregation paths, or missing evidence.
+
+\begin{table}[h]
+\centering
+\small
+\caption{Operation-specific evidence schemas used by TRACE.}
+\label{tab:supp-schemas}
+\begin{tabular}{lll}
+\toprule
+Operation $z$ & Required evidence slots & Suppressed or missing fields \\
+\midrule
+Update & entity, attribute, old value, new value, valid time & stale values, obsolete contexts \\
+Temporal & ordered events, time anchors, comparison target & temporally adjacent distractors \\
+Multi-session & session chain, countable events, aggregation target & non-countable topical evidence \\
+Preference & stable preference, updated preference, support & generic recommendations \\
+Abstention & missing required slot, searched evidence type & topical but insufficient memories \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Interface boundary.}
+The contract-selection policy, selector, compiler, and optional operators are implementation mechanisms for constructing and consuming $E_z$.
+They are not the paper's irreducible claim.
+The technical object is the compiled evidence representation that exposes support, suppresses alternatives, and records missing slots for a frozen reader.
+
+\section{Evaluation Protocol}
+
+\paragraph{Data splits.}
+The formal protocol uses LongMemEval-S500 with a stratified 50-example calibration split and a disjoint 450-example held-out split.
+The calibration split is used only to choose reader-specific contract/readout policies; the main reported accuracy is held-out only.
+
+\begin{table}[h]
+\centering
+\small
+\caption{Frozen data splits and their roles.}
+\label{tab:supp-splits}
+\begin{tabular}{ll}
+\toprule
+Split & Role \\
+\midrule
+LongMemEval-S500 calibration-50 & contract/readout calibration \\
+LongMemEval-S500 heldout-450 & main held-out evaluation \\
+LongMemEval-S500 full & full diagnostic/component tables \\
+LongMemEval mixed stress & mechanism stress suite \\
+LoCoMo-QA500 & external conversational-memory support \\
+\bottomrule
+\end{tabular}
+\end{table}
+Full split paths are listed in the reproducibility checklist and artifact index.
+
+\paragraph{Readers and judge.}
+The answer readers are Qwen3.5-Flash and DeepSeek-v4-Flash.
+Semantic judging uses DeepSeek-v4-Flash.
+We use the judge for scalable semantic correctness and include a 250-example model-assisted, author-verified audit as a reliability sanity check, not as a replacement for full human evaluation.
+
+\paragraph{Metrics.}
+We report semantic judge accuracy, pairwise wins/losses, per-type accuracy, average rendered tokens, and paired bootstrap confidence intervals.
+Main S500 claims are evaluated on the held-out split only.
+
+\section{Main Result Artifacts}
+
+\begin{table}[h]
+\centering
+\small
+\caption{Frozen result artifacts used by the paper.}
+\label{tab:supp-artifacts}
+\begin{tabular}{ll}
+\toprule
+Artifact & Path \\
+\midrule
+Main table & \path{results/paper_freeze_20260521/final_main_table.csv} \\
+Component ablation & \path{results/paper_freeze_20260521/component_ablation_table.csv} \\
+Pairwise ablation deltas & \path{results/paper_freeze_20260521/component_ablation_pairwise.csv} \\
+Budget curve & \path{results/overnight_20260522_reader_calibrated/summary.csv} \\
+Bootstrap CIs & \path{results/paper_freeze_20260521/bootstrap_ci_summary.csv} \\
+Method manifest & \path{results/paper_freeze_20260521/method_freeze_manifest.json} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[h]
+\centering
+\small
+\caption{Headline held-out LongMemEval-S500 result at a 4096-token budget.}
+\label{tab:supp-main-result}
+\begin{tabular}{lcc}
+\toprule
+Reader & Relevance top-k & TRACE \\
+\midrule
+Qwen3.5-Flash & 0.2067 & 0.5844 \\
+DeepSeek-v4-Flash & 0.1978 & 0.6333 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Budget finding.}
+For both readers, TRACE@2048 exceeds relevance top-k@8192, showing that the gain is not merely from passing more raw context.
+
+\paragraph{Same-selection rendering control.}
+Holding selected memory IDs fixed, changing only the rendering from a raw memory list to compiled evidence improves accuracy from 0.4620 to 0.5380 and reduces rendered memory tokens from 9225 to 1485.
+This control is the strongest defense against the interpretation that TRACE is only a retriever or top-k reranker.
+
+\section{Qualitative Case Studies}
+
+The following cases illustrate mechanisms already supported by the held-out S500 results, budget curves, same-selection control, and component ablations.
+They should be read as explanatory examples, not as independent proof.
+
+\begin{table}[h]
+\centering
+\small
+\caption{Pairwise comparison between TRACE@2048 and relevance top-k@8192 with DeepSeek-v4-Flash.}
+\label{tab:supp-pairwise-cases}
+\begin{tabular}{lr}
+\toprule
+Outcome & Count \\
+\midrule
+TRACE correct, relevance wrong & 135 \\
+Relevance correct, TRACE wrong & 27 \\
+Both correct & 112 \\
+Both wrong & 176 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[h]
+\centering
+\small
+\setlength{\tabcolsep}{3pt}
+\caption{Representative update and aggregation cases.}
+\label{tab:supp-case-examples}
+\begin{tabular}{
+  >{\raggedright\arraybackslash}p{0.18\linewidth}
+  >{\raggedright\arraybackslash}p{0.32\linewidth}
+  >{\raggedright\arraybackslash}p{0.22\linewidth}
+  >{\raggedright\arraybackslash}p{0.20\linewidth}
+}
+\toprule
+Type & Query & TRACE mechanism & Failure of raw relevance \\
+\midrule
+Knowledge update & How long have I been using my Fitbit Charge 3? & Exposes current answer evidence and suppresses stale alternatives. & Predicts an older plausible duration after retrieving stale evidence. \\
+Accumulated count & How many new postcards have I added since I started collecting again? & Compiles latest accumulated value into a compact evidence object. & Favors earlier or adjacent collection facts. \\
+Multi-session aggregation & How many doctor's appointments did I go to in March? & Builds a countable evidence chain across sessions. & Fills context with medical-looking but non-countable snippets and abstains. \\
+Preference boundary & Can you suggest accessories for my current photography setup? & Surfaces user-specific preference evidence. & Preference remains a boundary case because recommendation readout is not fully solved. \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[h]
+\centering
+\includegraphics[width=0.96\linewidth]{figures/trace_showcase_panel.pdf}
+\caption{Qualitative mechanism panel. TRACE can convert noisy raw memories into a compact evidence object, but the paper treats these examples as explanatory support for the quantitative tables.}
+\label{fig:supp-showcase}
+\end{figure}
+
+\section{Reviewer-Risk Controls}
+
+\begin{table}[h]
+\centering
+\small
+\caption{Likely reviewer concerns and corresponding controls.}
+\label{tab:supp-reviewer-controls}
+\begin{tabular}{
+  >{\raggedright\arraybackslash}p{0.24\linewidth}
+  >{\raggedright\arraybackslash}p{0.43\linewidth}
+  >{\raggedright\arraybackslash}p{0.21\linewidth}
+}
+\toprule
+Concern & Control & Artifact \\
+\midrule
+Prompt engineering & Prompt is only a rendering of $E_z$; same-selection control changes representation only. & same-selection ablation \\
+Ordinary RAG/reranking & TRACE adds operation-specific evidence schemas, suppression, and missing slots. & budget curve; component ablation \\
+Heuristic pipeline & The contribution is the evidence-object interface plus training-free instantiation. & schema table; ablation \\
+Judge reliability & Stratified 250-example model-assisted, author-verified audit. & judge audit files \\
+Calibration leakage & 50-example calibration split is disjoint from 450 held-out examples. & fixed split files \\
+Benchmark specificity & LongMemEval-S500 is primary; M500, O500, Mixed Stress, and LoCoMo provide multi-benchmark support and boundary checks. & stress, M500/O500, and LoCoMo sections \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Judge audit.}
+The audit files are:
+\begin{itemize}
+  \item \path{results/paper_validation/judge_human_validation_sample.csv}
+  \item \path{results/paper_validation/judge_human_validation_sample_model_assisted_audit.csv}
+  \item \path{results/paper_validation/judge_human_validation_model_assisted_audit_summary.md}
+\end{itemize}
+The audit agreement is 245/250 for TRACE and 245/250 for the baseline.
+We present this as a sanity check, not as a substitute for large-scale human evaluation.
+
+\section{Stress Suite and External Support}
+
+Mixed Stress is used to amplify stale/conflict/redundancy/temporal/missing-evidence mechanisms in a controlled diagnostic suite.
+It is not the main benchmark and should not be interpreted as a broad SOTA result.
+LoCoMo-QA500 is used as external conversational-memory support.
+Temporal slices show useful behavior, while multi-hop remains a boundary case.
+This separation keeps the dominance claim scoped while preserving the framework claim: TRACE is a general evidence-coding interface, held-out LongMemEval-S500 is the main controlled evaluation, and M500/Mixed Stress/O500/LoCoMo provide larger-pool, stress, oracle-source, and external support.
+\paragraph{Claim boundaries.}
+The paper should not claim broad benchmark SOTA, solved LoCoMo multi-hop reasoning, universal preference recommendation, or that longer context always hurts.
+The supported empirical claim is multi-benchmark but still scoped: under fixed token budgets, reader-calibrated evidence coding can outperform deeper raw relevance retrieval for stale, scattered, and operation-sensitive assistant-memory questions, without claiming broad benchmark SOTA or dominance over every official memory-system implementation.
+
+\section{Reproducibility Notes}
+
+API keys are read from environment variables and must not be committed.
+The cached-result rebuild commands are:
+\begin{verbatim}
+python scripts/build_component_ablation_table.py
+python scripts/build_paper_freeze_tables.py
+python scripts/build_bootstrap_summary.py
+python scripts/plot_ablation_waterfall.py
+python scripts/build_showcase_panel.py
+\end{verbatim}
+
+Compile the paper and supplement from \path{paper/}:
+\begin{verbatim}
+PATH=<TinyTeX>/bin/universal-darwin:$PATH \
+latexmk -pdf -interaction=nonstopmode -halt-on-error main.tex
+
+PATH=<TinyTeX>/bin/universal-darwin:$PATH \
+latexmk -pdf -interaction=nonstopmode -halt-on-error supplement.tex
+\end{verbatim}
+
+\end{document}

@@ -13,3 +13,39 @@ env/
 .mypy_cache/
 .ruff_cache/
 
+# Local experiment artifacts and large generated files
+outputs/
+.tmp_home/
+.tmp_mpl/
+*.log
+*.bak-*
+PRISM.pdf
+
+# External checkouts and local dependency environments
+external/
+external/*/.venv/
+external/*/venv/
+external/*/env/
+
+# Large MVP datasets and run outputs
+memory_mvp/results/
+memory_mvp/data/benchmarks/
+memory_mvp/data/benchmarks
+memory_mvp/data/processed/
+memory_mvp/data/processed
+memory_mvp/data/external/
+memory_mvp/data/external
+memory_mvp/.mplconfig/
+
+# Paper build products and local submission scratch files
+memory_mvp/paper/*.aux
+memory_mvp/paper/*.blg
+memory_mvp/paper/*.fdb_latexmk
+memory_mvp/paper/*.fls
+memory_mvp/paper/*.log
+memory_mvp/paper/*.out
+memory_mvp/paper/*_backup.tex
+memory_mvp/paper/*_review.pdf
+memory_mvp/paper/icml2026.zip
+memory_mvp/paper/icml2026_style/
+memory_mvp/paper/rendered_pages/

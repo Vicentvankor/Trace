@@ -4,8 +4,10 @@ import re
 from typing import Dict, Iterable, List
 
 
-def normalize_text(s: str) -> str:
-    s = s.strip().lower()
+def normalize_text(s: object) -> str:
+    if s is None:
+        s = ""
+    s = str(s).strip().lower()
     s = re.sub(r"\s+", " ", s)
     return s
 

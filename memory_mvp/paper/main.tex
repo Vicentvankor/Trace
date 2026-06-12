@@ -1,0 +1,683 @@
+\documentclass[10pt,conference]{IEEEtran}
+
+% ICDE uses the standard IEEE conference format.
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{microtype}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{cite}
+\usepackage{algorithm}
+\usepackage{algorithmic}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{mathtools}
+\usepackage{xcolor}
+\usepackage{float}
+\usepackage{url}
+\usepackage{array}
+\usepackage[hidelinks]{hyperref}
+
+\newcommand{\cmark}{\textcolor{green!45!black}{\checkmark}}
+\newcommand{\xmark}{\textcolor{red!70!black}{$\times$}}
+\newcommand{\citep}[1]{\cite{#1}}
+\newcommand{\citet}[1]{\cite{#1}}
+
+\title{TRACE: Transmission of Reader-Aligned Coded Evidence for Memory Stores}
+
+\author{\IEEEauthorblockN{Fan Gao, Yutong Liu, Cheng Huang, Ziyue Zhang, Yongbin Yu}
+\IEEEauthorblockA{University of Electronic Science and Technology of China\\
+Emails: fangao@std.uestc.edu.cn, yutongliu0620@foxmail.com, chenghuang@smu.edu\\
+ziyue.zhang@std.uestc.edu.cn, ybyu@uestc.edu.cn}}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+LLM applications increasingly maintain conversational memory stores, but long-context prompting is a weak query interface for stale, conflicting, redundant, or scattered records.
+We frame memory use as \emph{reader-calibrated evidence coding}: the memory layer should compile a bounded evidence view that minimizes reader error, not merely return similar records.
+\textbf{TRACE} (\textbf{T}ransmission of \textbf{R}eader-\textbf{A}ligned \textbf{C}oded \textbf{E}vidence) is a query-time evidence-view operator that transmits compact, reader-facing evidence codes from conversational memory stores under a context-rate constraint.
+In no-label runs, TRACE reaches 0.6840 on LongMemEval-S500, 0.5760 on M500, 0.7140 on the O500 oracle-source diagnostic, and 0.6140 on LoCoMo-QA500 with compact reader-facing evidence views.
+Strict same-selection controls show that the full TRACE code reaches 0.6111, while extractive, non-canonical, and randomized-field renderings of the same memories reach only 0.4000--0.4689.
+\end{abstract}
+
+\section{Introduction}
+
+Long-context language models make a tempting promise for conversational memory stores: if the history fits, retrieve relevant records and let the model read them.
+This view treats memory as storage plus access.
+Long-horizon memory workloads expose a different data-management problem.
+An external memory store can contain the answer source while still being unusable to the reader because the useful evidence is stale, conflicting, redundant, scattered across sessions, or missing the transformation structure needed by the query.
+Some queries require state resolution over competing values, others require entity-property lookup, prior assistant-act recovery, constraint extraction, cross-session aggregation, temporal grounding, or explicit abstention over missing slots.
+These are memory-operation primitives, not benchmark labels: they describe how a source memory must be encoded before a bounded reader can use it.
+
+We frame long-term memory as a \emph{task-oriented source-coding} problem for a bounded reader.
+The memory store is the source, the context window is a rate constraint, and the reader's answer error is the distortion to minimize.
+Under this view, retrieval is only source selection; it does not specify the code that should be transmitted to the reader.
+A relevance-ranked list can be high-recall but still a poor physical representation if it leaves the reader to resolve currency, contradiction, ordering, aggregation, or missing evidence.
+The memory layer must therefore decide not only \emph{which} records to include but \emph{how} to compile them into a reader-usable evidence view.
+
+This makes the problem squarely data-engineering: a conversational memory system stores temporal records, applies a query-time plan under a context budget, preserves provenance for selected records, suppresses obsolete alternatives, and materializes a bounded evidence view for an external reader.
+TRACE treats the prompt passed to the reader as a physical data product rather than a passive transcript slice.
+Its goal is analogous to query processing under a representation constraint: expose the fields needed by the downstream operator while dropping or labeling evidence that would increase answer distortion.
+
+We instantiate this view as \textbf{TRACE} (Transmission of Reader-Aligned Coded Evidence), a query-time physical evidence-view operator for memory stores: it compiles raw conversational memory records into compact reader-facing evidence codes under a context-rate constraint.
+Different memory backends, contract policies, selectors, learned compilers, or tool decoders can instantiate the same interface; the paper evaluates one transparent deployable instance and reports learned/LLM contract-policy diagnostics in the supplementary material.
+The central object is not a ranked list but an evidence code
+\[
+E_z=(z,\mathcal{S}_z,\mathcal{A}_z,\mathcal{R}_z,\mathcal{N}_z),
+\]
+where $z$ is the induced evidence contract, $\mathcal{S}_z$ are required task slots, $\mathcal{A}_z$ are supporting memories, $\mathcal{R}_z$ are stale or distracting alternatives to suppress, and $\mathcal{N}_z$ records missing evidence.
+A contract defines what must be covered, suppressed, ordered, marked missing, or made executable; a budgeted encoder selects evidence under the token constraint; and a calibrated decoder consumes the compiled object through either frozen-reader prompting or a typed symbolic operator.
+The paper-facing system is deployable: its contract policy does not use benchmark question-type metadata, answers, judge outputs, or answer-source ids at test time.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.84\textwidth]{figures/trace_figure1_overview.pdf}
+\caption{\textbf{TRACE evidence coding for bounded conversational-memory readers.}
+(A) Raw memory stores expose stale, conflicting, distracting, missing, and current records whose surface similarity need not imply usable evidence.
+(B) TRACE compiles access-path candidates into a rate-constrained evidence code by selecting a contract, preserving distortion-relevant fields, and emitting an executable codebook.
+(C) A running example shows how support, suppression, and missing-evidence fields reduce reader distortion.
+(D) TRACE reaches a lower-rate, higher-accuracy operating point than raw/rerank, memory-system, and full-context baselines.}
+\label{fig:trace-overview}
+\end{figure*}
+
+Figure~\ref{fig:trace-overview} summarizes this source-coding view.
+On LongMemEval-S500, no-label TRACE outperforms stronger raw retrieval, LLM rewriting, and same-protocol memory-system baselines; in the full-S500 no-label run, the rate--distortion physical codebook reaches 0.6840 while averaging 1.44K rendered evidence tokens.
+The contributions are: (i) a reader-calibrated evidence-coding formulation of conversational memory access; (ii) TRACE, an evidence-view operator with a memory-record data model, contract semantics, budgeted view materialization, calibrated reader decoding, and typed symbolic decoding; and (iii) a same-protocol evaluation with raw, reranker, compaction, contract-aware LLM compiler, memory-system reimplementation, same-selection, ablation, and larger-memory controls.
+
+\section{TRACE Evidence Compilation}
+
+For query $q$, memory bank $M$, budget $B$, and reader $\theta$, TRACE treats prompt construction as task-oriented source coding.
+The encoder constructs an evidence code $E$ with $\mathrm{cost}(E)\le B$; the decoder returns $\hat{y}=d_{\theta}(q,E)$.
+Let $\ell_q(\hat{y},y)$ be answer distortion.
+The ideal coding objective is
+\[
+E^\star =
+\arg\min_{E:\mathrm{cost}(E)\le B}
+\mathbb{E}[\ell_q(d_\theta(q,E),y)\mid q,M,\theta].
+\]
+Relevance retrieval is a special case that transmits a similarity-ranked record list and ignores the reader-specific distortion.
+TRACE instead transmits a contract-specific evidence view: the contract says which slots must be preserved, which alternatives must be suppressed, which variables are missing, which records provide provenance, and which decoder is valid.
+Implementations may be deterministic, learned, or LLM-based; the evaluated system uses a transparent no-label instantiation for auditability.
+
+\paragraph{Definition 1: compiled evidence view}
+For contract code $z$, a compiled evidence object is
+\[
+E_z=(z,\mathcal{S}_z,\mathcal{A}_z,\mathcal{R}_z,\mathcal{N}_z),
+\]
+where $\mathcal{S}_z$ are contract-specific slots, $\mathcal{A}_z$ are answer-supporting memories, $\mathcal{R}_z$ are stale, conflicting, redundant, or distracting alternatives to suppress, and $\mathcal{N}_z$ records required evidence that is missing.
+For temporal and multi-session queries, $\mathcal{S}_z$ also contains ordered event, normalized date, or aggregation structure.
+This interface is the object-level contribution: the decoder consumes $E_z$, not an unresolved bag of retrieved records.
+The implementation may change the contract policy or selector, but it must satisfy this evidence contract.
+
+\paragraph{Definition 2: evidence contract}
+Each memory-operation primitive induces a contract
+\[
+\mathcal{C}_z=(G_z,\Phi_z,V_z,\Psi_z,\Omega_z,\Gamma_z).
+\]
+$G_z$ is a finite set of required slots.
+For each slot $g\in G_z$, $\phi_{z,g}\in\Phi_z$ is an evidence predicate over $(q,m)$ and $v_{z,g}\in V_z$ maps a matching memory to a canonical slot value.
+$\phi_{z,g}$ and $v_{z,g}$ may be implemented by rules, learned extractors, or model-based compilers; the deployed system uses deterministic versions for auditability.
+$\Psi_z$ is a set of alternative tests, such as older same-slot values, conflicting values, duplicate aggregation rows, or topical memories without a required temporal anchor.
+$\Omega_z$ is the calibrated rendering and decoder family.
+$\Gamma_z$ is an optional typed operator family that can execute over compiled slots, such as date arithmetic or event ordering, without calling the reader.
+For a selected set $S$, the covered slots are
+\[
+\mathrm{cov}_z(S)=\{g\in G_z:\exists m\in S,\ \phi_{z,g}(q,m)=1\},
+\]
+and missing evidence is $G_z\setminus \mathrm{cov}_z(S)$.
+The compiler uses $\mathcal{C}_z$ to assign memories to support $\mathcal{A}_z$, suppression $\mathcal{R}_z$, and missing evidence $\mathcal{N}_z$ before any prompt is rendered.
+In coding terms, $\mathcal{C}_z$ defines the task distortion family for contract $z$: the sufficient slots for correctness, the distractors likely to increase decoder error, and the missing variables that should trigger abstention.
+
+\paragraph{Data model and operator semantics}
+TRACE assumes an append-only conversational memory relation
+\[
+R(\mathit{id},\mathit{conv},\mathit{turn},t,\mathit{speaker},\mathit{text},\mathit{tokens},\mathit{meta}),
+\]
+where $t$ is a source-time or session-order attribute and $\mathit{id}$ is preserved as provenance in every compiled view.
+A backend may expose any access path over $R$: a lexical scan, inverted index, dense vector index, graph/profile expansion, or an oracle-source diagnostic.
+Given an access path that returns candidates $P\subseteq R$, TRACE is a query-time physical operator
+\[
+\mathsf{TRACE}_{B,\theta}(q,P)=\mathrm{decode}_{\theta}\!\left(q,\ h_{\mathcal{C}_{r(q,P)}}(q,S_B)\right),
+\]
+where $S_B$ is the budget-feasible selected subset.
+Its semantics are view materialization under a reader-facing rate constraint: project records into contract slots, group comparable evidence rows, order temporal evidence, retain provenance, mark stale alternatives, and expose missing slots.
+The compiled view is therefore closer to a physical intermediate result than to a prompt template; the final reader or typed operator consumes a relation-like evidence object.
+
+\noindent\textbf{Contract families.}
+The evaluated physical plan uses six memory-operation contracts: state resolution, evidence aggregation, temporal grounding, constraint extraction, prior-act recovery, and entity-property lookup/abstention.
+These are not LongMemEval labels.
+Each contract specifies the fields that must survive compression, the alternatives that should be suppressed or exposed as missing, and the decoder family allowed to consume the compiled view.
+
+\paragraph{Deployable instantiation}
+Any TRACE instance applies the following map to $(q,M,B,f_\theta)$:
+\[
+\begin{aligned}
+z &= r(q,M), &
+\mathcal{C}_z &= c(z),\\
+S_B &= s(q,M,B,\mathcal{C}_z), &
+E_z &= h_{\mathcal{C}_z}(q,S_B),\\
+\hat{y} &= \mathrm{decode}(q,E_z,\pi_\theta,\Gamma_z;\theta).
+\end{aligned}
+\]
+Here $r$ is a contract-selection policy, $c$ maps the induced primitive to its contract, $S_B$ is the budgeted evidence set, $h_{\mathcal{C}_z}$ is the contract compiler, $\Gamma_z$ contains optional typed operators, and $\pi_\theta$ is a reader-calibrated readout policy.
+The contract policy only chooses which evidence code to construct; it does not by itself answer the question.
+In the deployed row, $r$ is a no-label question policy that uses no benchmark labels, answers, judge outputs, or answer-source ids.
+Supplementary diagnostics swap $r$ for learned and LLM policies while preserving the same contracts.
+Thus TRACE is not defined by a prompt template or a particular heuristic scorer; those are replaceable realizations of the same evidence code.
+We distinguish two levels throughout the paper: the method-level contribution is the evidence-code contract and budgeted construction objective, while the contract guards, lexical predicates, canonicalizers, and prompt surfaces are one audited instantiation.
+Benchmark question-type labels are used only for reporting and for the oracle-adaptive analysis row; the deployable encoder induces contracts from the query and memory bank without reading those labels.
+
+\paragraph{Budgeted evidence encoder}
+For contract $z$, $\mathcal{C}_z$ turns selection into a constrained coding problem:
+\[
+S_B \in \arg\max_{S\subseteq M:\ \mathrm{cost}(h_{\mathcal{C}_z}(q,S))\le B}
+F_{\mathcal{C}_z}(q,S),
+\]
+where $F_{\mathcal{C}_z}$ is the contract value of the compiled code: it rewards covering required slots, resolving stale or conflicting alternatives, preserving evidence order when needed, and exposing missing variables rather than hiding them in topical context.
+This objective is deliberately defined over the compiled code, not over isolated memory similarity.
+The deployed system uses a greedy approximation to this contract objective; the contract guards, feature defaults, and trigger conditions are frozen in a reproducibility specification, with the main optimizer constants given below.
+Held-out answers, judge outputs, answer-source ids, and benchmark type labels are never used by the encoder.
+After selection, the compiler fills $\mathcal{S}_z$ with canonical slot values $v_{z,g}(q,m)$, assigns the memories supporting those values to $\mathcal{A}_z$, assigns selected or near-selected alternatives satisfying $\Psi_z$ to $\mathcal{R}_z$, and records $G_z\setminus\mathrm{cov}_z(S_B)$ in $\mathcal{N}_z$.
+
+\paragraph{Rate--distortion scoring layer}
+The deployed encoder makes the coding objective auditable by assigning each candidate record a marginal rate--distortion score.
+For a candidate $m$ and current selected set $S$, its \emph{rate}
+\[
+\rho_z(m\mid S)=\mathrm{cost}(h_{\mathcal{C}_z}(q,S\cup\{m\}))
+-\mathrm{cost}(h_{\mathcal{C}_z}(q,S))
+\]
+is the additional rendered evidence-code cost, not the raw memory length.
+Its estimated distortion reduction is a fixed physical cost model:
+\[
+\begin{aligned}
+\widehat{\Delta D}_z(m\mid S)
+={}& \lambda_b B_z(q,m)+\lambda_i I_z(q,m\mid S)\\
+&+\lambda_c C_z(m\mid S)+\lambda_x X_z(m\mid S)\\
+&-\lambda_r R^{\mathrm{red}}_z(m\mid S)
+-\lambda_s R^{\mathrm{stale}}_z(m),
+\end{aligned}
+\]
+where $B_z$ is contract-compatible source signal, $I_z$ is query-aligned information gain, $C_z$ is new contract-slot coverage, $X_z$ is decoder support such as temporal anchors, aggregation rows, recency for state resolution, or source diversity, and $R^{\mathrm{red}}_z$ and $R^{\mathrm{stale}}_z$ estimate reader risk from redundant or stale/conflicting evidence.
+The deployed system fixes the $\lambda$ values before evaluation; they are optimizer-cost constants, not learned from held-out labels.
+They are set as unit-scale physical-cost priors after normalizing each component to $[0,1]$: coverage and contract compatibility receive near-unit reward, stale/conflict risk is penalized more than redundancy, and the sublinear rate exponent prevents short snippets from dominating before support slots are covered.
+For the reported row, $(\lambda_b,\lambda_i,\lambda_c)=(1.15,0.75,1.05)$, decoder-support gains have unit weight, $(\lambda_r,\lambda_s)=(0.45,0.85)$, $\eta=0.35$, and the utility cutoff after the support floor is 0.015.
+Support floors are 3 for state resolution, 2 for constraint extraction, 2 for prior-act recovery, 5 for aggregation, and 3 for temporal grounding.
+Let $h_z=h_{\mathcal{C}_z}$. The greedy encoder first reserves a small support floor for contracts that require multiple evidence rows, then spends the remaining budget by
+\[
+\begin{aligned}
+m^\star=\arg\max_{m\notin S}\;&
+\frac{\widehat{\Delta D}_z(m\mid S)}
+{(\rho_z(m\mid S)+\epsilon)^\eta}\\
+\text{s.t.}\;&
+\mathrm{cost}(h_z(q,S\cup\{m\}))\le B.
+\end{aligned}
+\]
+The support floor is a completeness constraint for multi-row contracts: it prevents a very short code from winning before the sufficient slots for aggregation, temporal grounding, or prior-act recovery are present.
+This layer is the practical bridge between the information-theoretic framing and the system implementation: the score is a transparent proxy for expected reader-error reduction under a rate constraint, and each selected codeword plus the top rejected alternatives can be exported with rate, information, coverage, decoder support, risk, and cumulative distortion-reduction components.
+
+\begin{algorithm}[t]
+\caption{TRACE query-time evidence compilation}
+\label{alg:trace}
+\begin{algorithmic}[1]
+\REQUIRE query $q$, memory store $M$, budget $B$, reader profile $\theta$
+\STATE Select a contract $z \leftarrow r(q,M)$ without benchmark labels or answers
+\STATE Load contract $\mathcal{C}_z=(G_z,\Phi_z,V_z,\Psi_z,\Omega_z,\Gamma_z)$
+\STATE Initialize selected set $S \leftarrow \emptyset$ and compiled slots $\mathcal{S}_z\leftarrow\emptyset$
+\STATE Reserve contract-specific support floor using positive $\widehat{\Delta D}_z$
+\WHILE{a feasible memory has positive $\widehat{\Delta D}_z$ under budget $B$}
+  \STATE choose $m^\star$ with largest $\widehat{\Delta D}_z(m\mid S)/(\rho_z(m\mid S)+\epsilon)^\eta$
+  \STATE update $S\leftarrow S\cup\{m^\star\}$ and covered slots $\mathrm{cov}_z(S)$
+\ENDWHILE
+\STATE Compile $E_z$: canonicalize covered slots, attach supporting provenance $\mathcal{A}_z$, record alternatives $\mathcal{R}_z$, and expose missing slots $\mathcal{N}_z$
+\IF{$\Gamma_z$ is executable from the compiled slots}
+  \STATE return typed readout over $E_z$
+\ELSE
+  \STATE render $E_z$ with calibrated reader policy $\pi_\theta(z)$ and query reader $\theta$
+\ENDIF
+\end{algorithmic}
+\end{algorithm}
+
+\paragraph{Deployable no-label contract policy}
+The paper-facing policy is deterministic and no-label: it does not read LongMemEval question-type metadata, oracle labels, held-out answers, judge outputs, or answer-source ids.
+It chooses among operation primitives such as state resolution, temporal grounding, aggregation, constraint extraction, prior-act recovery, entity-property lookup, and abstention.
+This policy is not required by TRACE: supplementary diagnostics replace it with learned and LLM policies while keeping the contract language fixed.
+
+\paragraph{Contract interpretation}
+The supplementary material instantiates $\mathcal{C}_z$ for the evaluated memory-operation primitives.
+
+\paragraph{Typed symbolic readout}
+Some questions become executable after compilation.
+For temporal elapsed-time or ordering queries, the temporal contract invokes an event-date grounding branch over the memory bank, normalizes event phrases, source dates, and evidence dates into an event table, and lets a deterministic operator compute supported day/week/month offsets or event order from those slots.
+This operator is a readout over $E_z$, not an oracle: it uses no benchmark question-type labels, answers, answer-source ids, or judge outputs, and it abstains to the calibrated reader when the required event-date slots are unresolved.
+
+\paragraph{Reader-calibrated readout}
+For reader $\theta$, $\pi_\theta(z)$ chooses the frozen reader or a specialist decoder; when reader-specific decoding is used in diagnostics, the choice is made on the prespecified validation partition and then held fixed for evaluation.
+
+\paragraph{Deployed physical plan}
+The deployed physical plan uses state-resolution tables, preference profiles, aggregation chains, event-date tables, assistant quote-provenance views, and slot-support views as codewords.
+The selector is a greedy rate--distortion encoder over the components above.
+Slot coverage indicators are deterministic features tied to the contract definitions: value-bearing mentions for state resolution, event/date anchors for temporal grounding, comparable rows and units for aggregation, preference facets for constraint extraction, and direct slot support for entity-property lookup.
+For auditability, the implementation exports every selected codeword and configurable top rejected alternatives with rendered rate, information gain, coverage gain, decoder-support gain, conflict/staleness risk, redundancy risk, and cumulative expected distortion reduction.
+The feature defaults are frozen before held-out evaluation and never use held-out answers, judge decisions, answer-source ids, or benchmark reporting labels.
+
+\paragraph{Multi-view physical codebook}
+Conversational memory contracts have different sufficient statistics: current-value tables, aggregation chains, event-date tables, quote-provenance views, and compact slot-support views.
+TRACE treats them as a physical codebook.
+For a candidate physical view $v$, the view-level policy uses the same coding principle:
+\[
+J(v\mid q)=\widehat{\Delta D}(v\mid q)-\lambda\log(1+\rho(v)),
+\]
+where $\rho(v)$ is the rendered reader-facing rate and $\widehat{\Delta D}(v\mid q)$ combines contract--view compatibility with decoder-risk signals such as unsupported abstention.
+The deployed row uses compact RD evidence for simple contracts, aggregation chains for cross-session contracts, event-date tables and deterministic operators for executable temporal contracts, assistant-span readout for prior assistant-act recovery, conservative set-valued readout for list answers, and a high-rate temporal transcript view when the compact temporal code has decoder risk.
+Thus the information-theoretic objective controls the representation layer, while the codebook prevents lossy compression from deleting decoder-critical structure.
+
+\paragraph{Complexity, index interaction, and maintenance}
+Let $n=|R|$, $p=|P|$ be the candidate count after the backend access path, $k=|S_B|$ the selected evidence count, and $g=|G_z|$ the number of required slots in the induced contract.
+With no external index, the deployed lexical candidate pass is $O(n|q|)$ and greedy contract selection is $O(kpg)$ after deterministic feature extraction.
+With an inverted, vector, or graph backend, TRACE starts from the backend's candidate set and pays only $O(kpg)$ for contract-valued selection plus linear rendering in the compiled evidence size.
+Updates are append-only: inserting a memory record requires no retraining or conversation-summary rebuild for TRACE itself, and only the optional backend index must be updated.
+This is the intended system boundary: TRACE is a query-time evidence-view operator that can sit above different access paths rather than a replacement for every storage/index layer.
+
+\section{Related Work}
+
+\paragraph{Compilation, compression, and long-context use}
+Rate-distortion theory and the information bottleneck study source coding under task loss~\citep{shannon1959coding,tishby2000information}, while query optimization, provenance, views, and knowledge compilation study how stored data should be represented for downstream use~\citep{selinger1979access,halevy2001answering,green2007provenance,darwiche2002knowledge}.
+TRACE applies this lens to conversational memory: the context budget is the rate, reader error is the distortion, and the transmitted object is a reader-aligned evidence view.
+Long-context work extends or evaluates the ability to process long inputs~\citep{dai2019transformerxl,beltagy2020longformer,zaheer2020bigbird,tay2021longrange,dao2022flashattention,bai2024longbench}, but evidence can still be underused depending on placement and form~\citep{liu2024lost}.
+TRACE changes the reader-facing object rather than the reader architecture.
+
+\paragraph{Memory and retrieval}
+LongMemEval and LoCoMo evaluate persistent assistant memory over updates, preferences, temporal facts, and multi-session histories~\citep{wu2024longmemeval,maharana2024locomo}.
+Agent-memory systems and persistent memories address where memory lives and how it is maintained~\citep{park2023generativeagents,packer2023memgpt,wang2024memoryllm}, while retrieval-augmented generation retrieves external evidence for language modeling or QA~\citep{chen2017drqa,guu2020realm,lewis2020rag,karpukhin2020dpr,izacard2021fid,borgeaud2022retro,izacard2023atlas,asai2024selfrag}.
+Structured memory retrieval can improve the sources available to the reader through dense indices, profiles, graphs, or compressed bundles.
+TRACE is complementary: given candidate sources, it asks how they should be encoded into support, suppression, ordering, and missing-evidence fields so that a frozen reader can use them.
+
+\section{Experiments}
+
+\paragraph{System evaluation design}
+The experiments follow the evidence-coding claim.
+We first compare TRACE against raw retrieval, reranking, LLM rewriting, and memory-system baselines under a shared evaluation protocol.
+We then isolate the representation effect by holding selected memory IDs fixed, measure the remaining gap between deployable no-label routing and an oracle-adaptive analysis upper bound, and test stability across budgets, splits, judges, reader families, and larger memory pools.
+
+\paragraph{Main benchmark}
+We evaluate on LongMemEval-S500, a controlled 500-example conversational-memory protocol with stratified reporting slices.
+The split contains knowledge-update, multi-session, single-session assistant, single-session preference, single-session user, and temporal-reasoning reporting slices.
+These labels are used to stratify validation and report per-slice accuracy; the deployable TRACE policy never receives them.
+The induced contracts only partially align with these slices: for example, a temporal wording may trigger temporal grounding inside an aggregation slice, and a user-memory question may trigger state resolution, entity-property lookup, or abstention depending on the evidence need.
+We therefore treat the LongMemEval labels as workload reporting dimensions, not as the TRACE contract ontology; the ontology is expressed in terms of physical evidence operations over memory records.
+To test whether the conclusion survives a substantially larger memory pool, we also run a LongMemEval-M500 evaluation built from the medium-memory split: it contains 500 examples with 475 memory items per query on average, compared with 48 on the S500 processed split.
+
+\paragraph{Reader models}
+We use the DeepSeek-v4-Flash API reader for the deployable main result; in our implementation this is called through the \texttt{deepseek-chat} model alias.
+We use Qwen3.5-Flash in supporting budget and ablation diagnostics.
+All primary semantic judging also uses DeepSeek-v4-Flash, but with a separate judge prompt; Section~\ref{sec:robustness} reports cross-judge checks with Qwen3.5-Flash.
+The goal is not to compare readers, but to test whether the memory compiler improves different reader families under the same budget.
+
+\paragraph{Baselines}
+The primary baseline is relevance top-k under the same 4096-token budget.
+We also include an 8192-token raw-context baseline with adaptive stale filtering, which is the strongest raw-context baseline in our comparison suite.
+To test whether a stronger retrieval pipeline explains the gains, we add an LLM reranker baseline: DeepSeek-v4-Flash reranks an adaptive stale-filtered candidate pool by memory ID, then answers from the reranked 8192-token raw context.
+To test whether non-raw LLM rewriting explains the gains, we add three baselines using the same 8192-token adaptive stale-filtered evidence: query compaction, which asks DeepSeek-v4-Flash to produce a compact evidence summary before answering; a generic LLM evidence compiler, which asks it to emit support, stale/conflicting evidence, missing evidence, reasoning, and a final answer in one structured response; and a contract-aware LLM compiler, which first asks it to infer the memory-operation primitive and then fill contract-style support, suppression, missing-evidence, temporal/order, and numeric-computation fields before answering.
+To compare with memory-system designs under the same LongMemEval-S500 split, we include best-effort same-protocol reimplementations of Mem0, Mem0g~\citep{chhikara2025mem0}, and MAGMA~\citep{jiang2026magma}.
+Table~\ref{tab:external-adapter-protocol} summarizes the access path and reader-facing surface used by each memory-system row.
+These rows are not official author-provided runs; they preserve each system's central memory pattern while fixing the examples, reader, judge, budget, and token accounting.
+Different-protocol results from other datasets, stronger answer models, or managed commercial pipelines are references only and are not mixed into the same-protocol comparison.
+We also compare against intermediate TRACE components to isolate the effects of evidence coverage, contract-specific coding, and contract selection.
+LongMemEval-S500 is the primary controlled protocol; LongMemEval-M500, Mixed Stress, O500, and LoCoMo provide larger-pool, stress, oracle-source, and external conversational-memory support for the same mechanism.
+
+\begin{table}[H]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{2pt}
+\caption{\textbf{Same-protocol memory-system rows.} All rows fix the split, reader, judge, and budget; Mem0/Mem0g/MAGMA are best-effort reimplementations, not official author-provided runs.}
+\label{tab:external-adapter-protocol}
+\begin{tabular}{@{}p{0.14\columnwidth}p{0.40\columnwidth}p{0.36\columnwidth}@{}}
+\toprule
+Row & Access path / construction & Reader surface \\
+\midrule
+Mem0 & dense cosine retrieval + BM25, entity overlap, recency & chronological raw bundle \\
+Mem0g & Mem0 retrieval + graph/profile seed expansion & raw graph/profile bundle \\
+MAGMA & dense/BM25 retrieval + query-aware graph aggregation features & raw aggregation bundle \\
+TRACE & no-label contract selection + RD evidence coding + optional typed readout & compact evidence code \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Metrics}
+We report semantic judge accuracy, per-type accuracy, paired wins/losses, and paired bootstrap confidence intervals with 5000 bootstrap samples.
+All S500 comparison rows use the prespecified S500 evaluation protocol for their row family; the supplemental material lists the row-level protocol and input file for each reported number.
+
+\paragraph{Cost accounting}
+The Ctx. column reports rendered reader-facing context tokens, not total system wall-clock cost.
+TRACE's deployable encoder is deterministic and uses no extra LLM call before the final reader; when a typed temporal operator fires, that operator is deterministic and replaces or constrains the reader readout.
+By contrast, the reranker, compaction, and LLM-compiler baselines add explicit model calls before or during answering.
+Supplementary per-example model-call accounting clarifies that the token-efficiency claim should be read as a reader-input efficiency claim, not a universal latency claim.
+
+\paragraph{Reproducibility box}
+For the deployed no-label RD-codebook rows, reader and judge calls use DeepSeek-v4-Flash through the \texttt{deepseek-chat} alias, temperature 0.0, answer max 128 tokens, judge max 96 tokens, 6 retries with 0.8s base backoff, and 32 workers; Qwen3.5-Flash is used only for cross-checks.
+TRACE and relevance use a 4096-token budget, while raw/rerank/LLM-compiler baselines use 8192; Ctx. is rendered reader-facing tokens.
+The RD constants are $(\lambda_b,\lambda_i,\lambda_c)=(1.15,0.75,1.05)$, $(\lambda_r,\lambda_s)=(0.45,0.85)$, $\eta=0.35$, utility cutoff 0.015; candidate caps are 48 generic, 10 recency, 16 temporal-anchor, 16 assistant-role, dedupe 64, RD-internal 40; support floors are state 3, preference 2, assistant 2, aggregation 5, temporal 3, and default 2.
+Typed branches fire only for grounded temporal relations, accepted assistant-span readout, or supported typed aggregation, and use no benchmark labels, answers, answer-source ids, or judge outputs.
+
+\section{Results}
+
+The results are organized as a single evidence chain.
+The main table and budget curve establish the accuracy--token frontier, the same-selection control separates representation from source selection, and the deployable-gap and robustness analyses test whether the conclusion depends on oracle labels, one split, one judge, or one reader.
+External and larger-pool evaluations are kept separate from the primary S500 comparison but are part of the empirical support for the framework.
+
+\subsection{Evidence coding improves the raw-retrieval frontier}
+
+\begin{table*}[t]
+\centering
+\scriptsize
+\setlength{\tabcolsep}{3pt}
+\caption{\textbf{S500 systems comparison.} Accuracy with the DeepSeek-v4-Flash reader. Rows with $N{=}450$ use the prespecified comparison split; the final RD-codebook row reports the full-S500 no-label run.}
+\label{tab:s500-cross-reader}
+\begin{tabular}{@{}llrrrrrrrrrr@{}}
+\toprule
+Method & Evidence surface & N & Budget & Ctx. & Overall & KU & MS & Asst. & Pref. & User & Temp. \\
+\midrule
+\multicolumn{12}{@{}l}{\emph{Raw and retrieve-then-read baselines}} \\
+full context & raw transcript & 450 & all & 79087 & 0.4378 & 0.6286 & 0.2833 & 0.9200 & 0.3333 & 0.6032 & 0.2167 \\
+relevance top-k & raw memories & 450 & 4096 & 3926 & 0.1933 & 0.1429 & 0.1167 & 0.8800 & 0.0000 & 0.1587 & 0.0750 \\
+adaptive stale raw & raw memories & 450 & 8192 & 7990 & 0.3044 & 0.4714 & 0.1667 & 0.9000 & 0.0000 & 0.3810 & 0.1250 \\
+LLM reranker & reranked raw & 450 & 8192 & 8072 & 0.3756 & 0.5429 & 0.2417 & 0.9200 & 0.0741 & 0.4762 & 0.2000 \\
+\midrule
+\multicolumn{12}{@{}l}{\emph{Non-raw LLM rewriting baselines}} \\
+query compaction & summary & 450 & 8192 & 111 & 0.2756 & 0.4000 & 0.1583 & 0.8600 & 0.0000 & 0.3175 & 0.1167 \\
+LLM evidence compiler & generic evidence table & 450 & 8192 & 99 & 0.3289 & 0.4857 & 0.1917 & 0.9200 & 0.0370 & 0.4286 & 0.1417 \\
+contract-aware LLM compiler & contract schema & 450 & 8192 & 161 & 0.3244 & 0.4857 & 0.1917 & 0.9200 & 0.0370 & 0.4127 & 0.1333 \\
+\midrule
+\multicolumn{12}{@{}l}{\emph{Same-protocol memory-system reimplementations}} \\
+Mem0 & dense memory store & 450 & 8192 & 8114 & 0.5289 & 0.7429 & 0.3083 & \textbf{0.9800} & 0.2593 & 0.8889 & 0.3083 \\
+Mem0g & graph/profile memory & 450 & 8192 & 8112 & 0.5200 & 0.7429 & 0.3167 & 0.9600 & 0.2963 & 0.8730 & 0.2750 \\
+MAGMA & graph aggregation & 450 & 8192 & 8115 & 0.5222 & 0.7571 & 0.3167 & 0.9400 & 0.2593 & 0.8889 & 0.2833 \\
+\midrule
+\multicolumn{12}{@{}l}{\emph{Reader-calibrated evidence compilation}} \\
+TRACE reader-only & compiled evidence & 450 & 4096 & 1485 & 0.6111 & 0.7571 & 0.6500 & 0.8600 & 0.4074 & 0.8730 & 0.2917 \\
+TRACE single-view & compiled evidence + typed readout & 450 & 4096 & 1375 & 0.6889 & 0.7429 & 0.6667 & \textbf{0.9800} & \textbf{0.5926} & 0.9048 & 0.4667 \\
+\textbf{TRACE RD-codebook} & \textbf{rate--distortion codebook} & \textbf{500} & \textbf{4096} & \textbf{1438} & \textbf{0.6840} & 0.7692 & \textbf{0.6767} & \textbf{0.9821} & \textbf{0.4667} & 0.8857 & 0.4586 \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+Table~\ref{tab:s500-cross-reader} is the main S500 comparison.
+On the 450-row comparison split, TRACE single-view reaches 0.6889 at 1.38K rendered tokens, improving over relevance top-$k$, adaptive raw context, the LLM reranker, and the strongest same-protocol memory-system reimplementation by 49.56, 38.45, 31.33, and 16.00 points.
+The full-S500 deployed RD-codebook row reaches 0.6840 at 1.44K tokens.
+Full context reaches only 0.4378, and the contract-aware LLM compiler remains near the generic compiler (0.3244 versus 0.3289), indicating that answer-source presence and one-shot structured prompting do not reproduce budgeted evidence encoding.
+The slice table also exposes the boundary: retrieval-heavy surfaces are competitive on direct assistant recall, while TRACE gains most on aggregation, state/entity evidence, assistant-act recovery, and supported temporal readout.
+Reader-only TRACE already reaches 0.6111; typed temporal grounding, assistant-span readout, and typed aggregation raise the single-view row to 0.6889, and supplementary controls apply the same temporal operator to selected evidence from other backends to separate readout from representation.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\columnwidth]{figures/trace_accuracy_context_landscape.pdf}
+\caption{\textbf{Accuracy--context frontier.} TRACE improves over full context by 24.6 points while using 55.0$\times$ fewer reader-facing tokens.}
+\label{fig:frontier-contracts}
+\end{figure}
+
+Figure~\ref{fig:frontier-contracts} visualizes the same frontier; supplementary component and call accounting show that TRACE uses no embedding/vector store, graph database, or pre-reader LLM call in the deployed row.
+
+The access-path diagnostic separates source availability from reader-facing coding.
+In the full-S500 evaluation logs, the TRACE selected set has mean answer-source recall 0.7605 on S500, 0.5947 on M500, 0.9975 on O500, and 0.8535 on LoCoMo.
+A multi-signal candidate-union access path raises the same recall to 0.9555 on S500 and 0.9960 on LoCoMo with 32 candidates, while O500 is already saturated.
+M500 remains the hard access-path case: even 64 union candidates reach only 0.7949 recall.
+This is the empirical role of the rate--distortion layer and the access path together: the access path determines whether source information is available to the encoder, and the evidence code reduces transmitted rate while preserving contract coverage and decoder support.
+
+\begin{table}[H]
+\centering
+\scriptsize
+\setlength{\tabcolsep}{4pt}
+\caption{\textbf{Pre-reader footprint.} Same-protocol S500 systems; lower dependency count means fewer external components before the final reader.}
+\label{tab:component-footprint}
+\makebox[\columnwidth][c]{%
+\begin{tabular}{@{}l>{\raggedright\arraybackslash}p{0.43\columnwidth}cc@{}}
+\toprule
+Method & External pre-reader components & Deps. & Acc. \\
+\midrule
+Reranker & pre-reader LLM reranking & 1 & .376 \\
+Mem0 & embedding model; vector index & 2 & .529 \\
+Mem0g & embedding model; vector index; graph/profile expansion & 3 & .520 \\
+MAGMA & embedding model; vector index; query-aware graph aggregation & 3 & .522 \\
+\textbf{TRACE} & \textbf{None} & \textbf{0} & \textbf{.684} \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\paragraph{Accuracy--context frontier}
+Figure~\ref{fig:budget-ablation} summarizes the latest mechanism diagnostics behind Table~\ref{tab:s500-cross-reader}.
+On S500, raw 4K and adaptive raw 8K remain at 0.1933 and 0.3044, while the reader-only evidence code reaches 0.6111 with 1.49K rendered tokens.
+Adding typed temporal grounding, assistant-span readout, and typed aggregation yields the 0.6889 single-view row; the no-label RD-codebook row reaches 0.6840 on the full-S500 run at 1.44K tokens.
+The full-500 operating points show the same physical-codebook idea on larger or external workloads: 0.5760 on M500, 0.7140 on O500, and 0.6140 on LoCoMo-QA500.
+This is the expected behavior of a rate-constrained codebook: the objective should select a representation that reduces reader distortion, not blindly minimize rendered length.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.92\textwidth]{figures/trace_latest_mechanism_diagnostics.pdf}
+\caption{\textbf{Latest mechanism diagnostics.} Left: S500 operating points from raw retrieval to reader-only evidence coding, single-view typed readout, and the full no-label RD-codebook. Right: full-500 support across S500, M500, O500, and LoCoMo; hollow markers show the clean RD view before the physical codebook.}
+\label{fig:budget-ablation}
+\end{figure*}
+
+\subsection{Same-selection controls isolate the transmitted code}
+
+Before isolating components, we first control for evidence-source selection.
+Table~\ref{tab:same-selection-compact} fixes the selected memory IDs from the reader-only TRACE row and changes only the reader-facing code.
+This is a same-source rendering control: source selection is held fixed, while the transmitted object varies from raw extractive snippets to the full reader-aligned evidence code.
+
+\begin{table}[t]
+\centering
+\scriptsize
+\setlength{\tabcolsep}{3pt}
+\caption{\textbf{Strict same-selection controls.} All rows reuse the same TRACE-selected memory IDs. The controls remove TRACE's contract semantics, canonicalized values, or semantic field names while keeping a comparable or smaller rendered context.}
+\label{tab:same-selection-compact}
+\begin{tabular}{lrrr}
+\toprule
+Rendering & Acc. & Ctx. & $\Delta$ \\
+\midrule
+Token-capped extractive snippets & 0.4000 & 993 & -0.2111 \\
+Contract + raw quotes, no canonical values & 0.4556 & 1055 & -0.1555 \\
+Randomized field names & 0.4689 & 1483 & -0.1422 \\
+\textbf{Full TRACE reader-only code} & \textbf{0.6111} & \textbf{1485} & 0.0000 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The strongest control is randomized field names: it keeps almost the same rendered token count as TRACE and preserves the underlying selected memories, but replaces semantic section and field labels with neutral identifiers.
+It drops from 0.6111 to 0.4689, showing that the field names and contract layout are not cosmetic prompt decoration; they are part of the code that tells a bounded reader how to use the evidence.
+The no-canonical-values control keeps the contract scaffold but emits only raw quotes, dropping to 0.4556; the token-capped extractive control drops to 0.4000.
+Together these controls address the main ambiguity in the original same-selection experiment: the gain is not explained by retrieving the same sources and merely shortening them.
+Supplementary tables give the slice breakdown for these controls and report an additional external-selector rendering diagnostic using Mem0 and MAGMA selected IDs.
+
+Finally, Figure~\ref{fig:budget-ablation} decomposes the latest operating points rather than an older budget sweep.
+The same selected sources are not enough, as the controls above show; the gain comes from transmitting a contract-bearing code and from choosing the physical evidence view that best matches the downstream reader.
+Mixed Stress remains a targeted supplementary stress check, not a replacement for the main benchmark.
+
+\subsection{Contract-policy separation}
+
+TRACE should not be read as a claim that a particular hand-written contract selector is the entire method.
+The interface separates the contract language from the policy that selects a contract.
+To test this separation, a contract-policy diagnostic holds the contract library, selected evidence representation, reader, judge, and evaluation split fixed, disables the typed temporal operator to isolate reader-only evidence coding, and changes only the contract-selection policy.
+Learned and LLM policies drive the same evidence-code interface without using held-out answers, answer-source ids, judge outputs, or benchmark labels at inference time.
+They underperform the audited no-label policy, so policy quality matters; but their nontrivial results show that TRACE is not definitionally tied to one guard list.
+
+The oracle reporting-label policy is an analysis upper bound, not a deployed system; before typed readout it adds less than one point over the deterministic no-label policy.
+Learned and LLM policies under the same contract language reach 0.5622--0.5667 reader-only accuracy, below the audited no-label policy but well above raw retrieval.
+These results reduce the concern that the main S500 result is driven by hidden access to benchmark task labels while also showing that policy quality matters.
+This is why the paper makes an interface-and-compiler claim, not the stronger claim that any planner can select the right evidence view.
+
+\subsection{Robustness and boundary support}
+\label{sec:robustness}
+
+The conclusion is stable across split, judge, reader, and larger-memory checks.
+Reader-only TRACE is 0.6111 on seed 13 and 0.6311 on seed 42; Qwen judging preserves the TRACE advantage for the cross-judge variant (0.6333 versus 0.2911 for raw 8192), and a Qwen answer reader also favors TRACE over relevance retrieval (0.4933 versus 0.3089).
+A completed 250-example human-verified audit agrees with the semantic judge on 245/250 TRACE cases and preserves the paired advantage over raw retrieval (145/250 versus 87/250 correct).
+Larger-memory M500 and LoCoMo support but bound the claim: TRACE remains far ahead of raw retrieval and generic LLM compilation, improves supported temporal grounding, and remains closest to retrieval-heavy memory systems when large retrieval surfaces expose direct assistant-recall evidence.
+O500 oracle-source diagnostics similarly show that TRACE's advantage is strongest when memory is noisy, stale, scattered, or aggregation-heavy, rather than when answer-source selection is already solved.
+
+\begin{table*}[t]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\caption{\textbf{LongMemEval-M500 larger-memory support evaluation.} The medium-memory split has 500 examples and 475 memory items per query on average. Budget is the upstream memory-selection budget; Ctx. is rendered reader-facing context after any compilation. All rows use the same reader, judge, and split.}
+\label{tab:m500-generalization}
+\begin{tabular}{@{}llrrrrrrrrr@{}}
+\toprule
+Method & Evidence surface & Budget & Ctx. & Overall & KU & MS & Asst. & Pref. & User & Temp. \\
+\midrule
+adaptive stale raw & raw & 8192 & 8216 & 0.1660 & 0.0897 & 0.1053 & 0.7500 & 0.0000 & 0.1000 & 0.0977 \\
+LLM evidence compiler & generic table & 8192 & 91 & 0.1580 & 0.0897 & 0.1203 & 0.7143 & 0.0000 & 0.1143 & 0.0602 \\
+Mem0 & dense store & 8192 & 8199 & 0.4520 & \textbf{0.7308} & 0.2331 & \textbf{0.9821} & 0.1333 & 0.7143 & 0.2180 \\
+Mem0g & graph/profile & 8192 & 8200 & 0.4560 & 0.6923 & 0.2331 & 0.9643 & 0.2333 & \textbf{0.7429} & 0.2256 \\
+MAGMA & graph agg. & 8192 & 8201 & 0.4560 & 0.6923 & 0.2331 & \textbf{0.9821} & 0.2667 & 0.7286 & 0.2180 \\
+\textbf{TRACE RD-codebook} & \textbf{guarded rate--distortion codebook} & \textbf{4096} & \textbf{1505} & \textbf{0.5760} & 0.6795 & \textbf{0.4812} & 0.9643 & 0.2000 & \textbf{0.7857} & \textbf{0.4211} \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+Table~\ref{tab:m500-generalization} is the larger-pool diagnostic.
+Raw retrieval and generic LLM rewriting degrade as the memory pool grows, while retrieval-heavy memory systems become competitive on direct assistant recall because their raw surfaces often expose the answer verbatim.
+TRACE remains strongest overall and on multi-session, user, and temporal slices; preference and direct transcript recall remain boundary cases.
+The access-path audit explains the gap: TRACE source selection has 0.5947 mean answer-source recall on M500, while a candidate-union access path improves it to 0.7584 with 32 candidates and 0.7949 with 64 candidates; O500 source recall is already 0.9975 before coding.
+Thus M500 is an access-path plus compression workload, whereas O500 diagnoses representation/readout after source selection is solved.
+
+\paragraph{Judge, reader, and external-support checks}
+The non-primary checks most relevant for ICDE-style evaluation reliability are judge transfer, reader transfer, larger-memory support, and external conversational-memory support.
+A second semantic judge preserves the single-view TRACE advantage; a second answer reader preserves the direction of the retrieval comparison; LoCoMo-QA500 provides an external conversational-memory support set where the label-free RD physical-codebook policy improves over the routed compiler.
+The LoCoMo policy uses the same physical-codebook idea as the main system: it chooses among graph/date, set-coverage, entity-property, relation-path, and event-safe set-distortion views without reading LoCoMo category metadata.
+Temporal grounding and relation-path readout transfer, while unsupported counterfactual and latent-attribute cases remain boundaries.
+These are not mixed into the main same-protocol S500 comparison, but they reduce the risk that the result is specific to one judge or one reader.
+
+In summary, the DeepSeek judge gives TRACE 0.6840 versus 0.3044 for raw S500 retrieval; the Qwen judge preserves the direction at 0.6333 versus 0.2911 with high agreement; a Qwen answer reader gives TRACE 0.4933 versus 0.3089 for relevance retrieval; and LoCoMo-QA500 improves from 0.4300 for the routed compiler to 0.6140 for the no-label RD codebook, with answer-bearing categories improving from 0.5361 to 0.7397.
+
+\paragraph{Oracle-source boundary}
+The O500 oracle-source diagnostic removes most source-selection difficulty by evaluating on answer-source sessions, so it is a surface/readout test rather than a deployable retrieval benchmark.
+When source recall is already solved, raw 8192 obtains 0.5980, a compact relation-path view obtains 0.6580, and a single TRACE compiled view obtains 0.5940.
+The RD-codebook policy then selects between the TRACE compiled view and compact relation paths by rendered rate, contract--view compatibility, and decoder risk, reaching 0.7140 overall at 1.06K reader-facing tokens and 0.5639 on temporal questions.
+This narrows the boundary: TRACE's largest advantage still comes from noisy memory stores, but the same coding objective can also choose a better physical evidence view when answer-source sessions are already isolated.
+The full O500 slice table is kept in the supplementary artifact rather than duplicated in the main paper.
+
+\subsection{System footprint and separable operators}
+
+The ICDE question is not only whether TRACE is accurate, but also what system components are needed.
+Table~\ref{tab:component-footprint} reports the coarse footprint: in the deployed row, TRACE uses deterministic contract selection and compilation, not a dense embedding model, vector database, graph database, or pre-reader LLM call.
+The same-protocol Mem0, Mem0g, and MAGMA implementations use server-side dense embeddings and BM25; Mem0g and MAGMA additionally construct graph/profile expansion surfaces.
+TRACE adds no persistent per-record embedding, profile, graph, or learned-summary state beyond the underlying memory records; its compiled evidence view is materialized at query time and discarded after reading.
+Table~\ref{tab:icde-system-metrics} then reports the full-500 TRACE operating points used by the ICDE version, separating reader-facing rate, specialized decoder firing, and logged API latency.
+
+\begin{table*}[t]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{5pt}
+\caption{\textbf{Full-500 system accounting for TRACE RD-codebook rows.} Rate is rendered reader-facing evidence tokens. Specialized rate is the fraction of examples using a typed operator or specialized physical codeword. Latency is logged API prediction latency, not a deployment-independent systems benchmark.}
+\label{tab:icde-system-metrics}
+\begin{tabular}{@{}lrrrrrr@{}}
+\toprule
+Dataset & Acc. & Avg. rate & P95 rate & Avg. input & Specialized & Avg. latency \\
+\midrule
+LongMemEval-S500 & 0.684 & 1437.6 & 2549.2 & 1513.6 & 25.2\% & 2679.8 ms \\
+LongMemEval-M500 & 0.576 & 1504.5 & 2641.5 & 1580.5 & 25.8\% & 4036.9 ms \\
+LongMemEval-O500 & 0.714 & 1060.5 & 2325.7 & 1136.5 & 15.0\% & 1951.7 ms \\
+LoCoMo-QA500 & 0.614 & 2893.3 & 4107.0 & 3046.1 & 23.8\% & 1216.9 ms \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+The token-efficiency claim is reader-input efficiency, not universal wall-clock cost.
+Per-contract execution on full S500 shows that induced contracts cut across reporting slices, supporting the claim that TRACE is a set of physical evidence-view operators rather than a LongMemEval label classifier: state/entity contracts cover 35.6\% of examples at 0.708 accuracy and 916 rendered tokens; temporal grounding covers 22.6\% at 0.540 accuracy with typed branches firing on 57.5\%; aggregation covers 22.4\% at 0.714 accuracy; prior-assistant-act recovery covers 10.4\% at 0.981 accuracy; constraint extraction and fallback cover the remaining 9.0\%.
+A no-API CPU-side scaling benchmark times contract policy, candidate access, RD selection, rendering, and append-only insertion: with candidate cap 32, expanding S500 distractors from 50 to 2500 records/query increases total compile time from 0.78s to 3.80s, while RD selection stays around 0.69--0.83s, rendering around 33--37ms, and insertion below 0.007ms.
+The 10K no-index run is dominated by candidate scan (16.38s total, 15.41s scan); a lightweight inverted index reduces 10K query-time compile cost from 19.26s to 1.68s excluding a one-time 6.85s build, with 0.021ms append updates.
+Thus TRACE is cheap to maintain and compact to render, while large-store latency and source recall depend on the backend access path.
+Figure~\ref{fig:system-scaling-cost} visualizes this systems boundary: TRACE's renderer and update path remain small, while candidate access dominates without an index and can be replaced by a conventional access path.
+Raw retrieval and TRACE reader-only compilation use no extra LLM call before the final reader; reranking and query compaction use one extra LLM call.
+Specialized codeword branches fire on 25.2\% of S500, 25.8\% of M500, 15.0\% of O500, and 23.8\% of LoCoMo-QA500, with typed branches abstaining when grounded slots are absent or contradictory.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.92\textwidth]{figures/trace_system_scaling_cost.pdf}
+\caption{\textbf{TRACE query-time scaling and index interaction.} Left: no-API compile-time components on S500 with candidate cap 32 as the memory pool grows. Right: replacing a scan access path with a lightweight inverted index reduces 10K query-time compile cost from 19.26s to 1.68s, excluding one-time index construction; append-only updates stay below 0.033ms.}
+\label{fig:system-scaling-cost}
+\end{figure*}
+
+We also run an RD optimizer sensitivity diagnostic with no reader or judge calls, perturbing one physical cost constant at a time on 60 evenly spaced examples per workload.
+The deployed mean answer-source recall is .709 on S500, .471 on M500, and .996 on O500; across 11 variants the recall ranges are .663--.728, .425--.471, and .988--.996, with rendered-rate ranges 3408--3519, 3388--3502, and 1385--1393 tokens.
+Rate exponent, utility cutoff, candidate-pool cap, and moderate coverage-weight changes leave source recall nearly unchanged.
+The sensitive knobs are interpretable: lowering the support floor hurts S500/M500 recall, validating it as a completeness constraint for multi-row contracts, while aggressive risk penalties shorten some codes but can hide useful competing evidence.
+Thus the deployed constants are physical cost-model parameters with visible trade-offs, not hidden judge-tuned prompt choices.
+
+We also isolate two modularity questions.
+First, if a backend-like selected-ID packet supplies the memories, can TRACE rendering still help?
+Second, is the typed temporal operator a TRACE-only effect?
+Table~\ref{tab:operator-controls} answers both questions without adding another full diagnostic page.
+
+\begin{table}[t]
+\centering
+\scriptsize
+\setlength{\tabcolsep}{2.5pt}
+\caption{\textbf{Separable operator controls.} The first block fixes selected-ID packets and changes only the reader-facing surface. The second applies the same temporal operator to non-TRACE packets before comparing with TRACE's integrated temporal branch.}
+\label{tab:operator-controls}
+\begin{tabular}{@{}lrr@{}}
+\toprule
+Control & Acc. & Ctx./Temp. \\
+\midrule
+Mem0 raw selected IDs & .4978 & 8114 ctx. \\
+Mem0 IDs + TRACE view & .5178 & 1252 ctx. \\
+MAGMA raw selected IDs & .5467 & 8115 ctx. \\
+MAGMA IDs + TRACE view & .5467 & 1268 ctx. \\
+\midrule
+Contract LLM + temporal op. & .3511 & .2333 temp. \\
+Mem0 selected + temporal op. & .5378 & .4000 temp. \\
+Mem0g selected + temporal op. & .5756 & .4583 temp. \\
+MAGMA selected + temporal op. & .6000 & .4750 temp. \\
+TRACE single-view & \textbf{.6889} & \textbf{.4667 temp.} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The external-selector diagnostic is deliberately conservative.
+TRACE rendering improves the Mem0-selected packet by 2.0 points while using about 15\% of the raw reader context, and ties the MAGMA-selected packet at about the same compression ratio.
+This says rendering is useful but not a universal post-hoc fix: the best row still aligns selection, contract construction, and readout.
+The typed-operator controls show the same separation.
+Adding the operator improves retrieval-heavy baselines, so the temporal gain is not a hidden prompt trick; however, the final TRACE row remains strongest because reader-only TRACE already provides the best compiled evidence before the operator fires.
+
+\subsection{Evaluation reliability}
+
+Because the main metric is semantic judge accuracy, we audit the judge rather than relying on model agreement alone.
+The completed audit is a stratified 250-example sample covering TRACE-only correct, baseline-only correct, both-correct, and both-wrong cases against the strongest raw 8192-token baseline.
+It is human-verified after model-assisted prelabeling: candidate labels are prefilled, then each row is manually reviewed and finalized.
+The audit agrees with the semantic judge on 245/250 TRACE cases and 245/250 baseline cases, and preserves the paired advantage: TRACE is correct on 145/250 audited examples versus 87/250 for the baseline.
+We also complete a double-blind two-annotator A/B audit against MAGMA, raw 8192, and the operation-aware LLM compiler.
+Each comparison contains 300 blinded examples with hidden A/B keys; annotators see no method names, judge labels, or judge reasons.
+Across 900 paired examples and 1800 binary correctness judgments, pooled raw agreement is 0.9972, Cohen's $\kappa$ is 0.9944, and Krippendorff's $\alpha$ is 0.9944; only four examples require disagreement review.
+In the blinded audit, TRACE is preferred against MAGMA (167--170 correct versus 141--143), raw 8192 (189 versus 100), and the operation-aware compiler (186 versus 107).
+
+\subsection{Protocol hygiene and systems interpretation}
+
+The deployed row is \emph{no-label}: it does not read benchmark task labels, held-out answers, answer-source ids, or judge outputs at inference time.
+This still leaves an explicit inductive bias: TRACE assumes memory queries need state resolution, aggregation, temporal grounding, constraint extraction, prior-act recovery, entity-property lookup, or abstention, and tests whether materializing those evidence views beats transmitting raw records.
+We therefore do not claim that this exact guard order, lexical predicate set, or typed-readout inventory is the universal method.
+The method-level claim is narrower and more systems-oriented: conversational memory should expose a contract-bearing physical evidence view, and a deployable optimizer can choose among such views under a reader-facing rate budget.
+The current guard policy, canonicalizers, and typed branches are the audited physical plan used to instantiate that operator, analogous to one query plan for a logical operator.
+The comparison keeps the reader, judge, split, and token accounting fixed where rows are compared directly; different-protocol published numbers remain background references.
+Controls separate the main risks: policy diagnostics separate the contract from one guard list, same-selection controls isolate representation, Qwen and human audits reduce judge risk, selected-evidence temporal controls isolate typed readout, and cost accounting separates reader-facing rate from backend indexing.
+For systems, TRACE is a query-time physical representation layer above retrieval: dense, graph, profile, or database indexes can propose candidates, while TRACE materializes the reader-facing evidence view.
+The access path and physical result representation should be optimized together; unresolved typed slots fall back to the calibrated reader with missing evidence exposed.
+
+\section{Limitations}
+
+TRACE is a general evidence-object interface, but the paper evaluates one transparent deployable instantiation rather than proving superiority over every possible memory backend.
+Learned or model-based policies could replace the no-label contract policy while preserving the evidence contract.
+The empirical support spans S500, M500, O500, Mixed Stress, Qwen reader/judge checks, and LoCoMo, but the strongest dominance claim remains scoped to the same-protocol S500 comparison.
+Semantic judging is audited with a 250-example human-verified sample and a 900-example double-blind two-annotator A/B study, but these remain finite-sample checks.
+Preference, open-set temporal lookup, duration aggregation, multi-hop inference, and direct assistant recall remain boundaries when failures require stronger indexing or inference around the compiled object.
+
+\section{Conclusion}
+
+Long-horizon assistant memory should be treated as reader-calibrated evidence coding under budget.
+TRACE shows that many memory failures are coding failures: the system must expose current values, aggregation paths, constraints, suppressed alternatives, and missing slots rather than hand the reader an unresolved memory list.
+The remaining failures show the complementary need for stronger access paths and typed decoding around the compiled object.
+
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+
+\end{document}

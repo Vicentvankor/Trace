@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from pathlib import Path
-from typing import List
+from typing import Any, List
 
 
 @dataclass
@@ -12,6 +12,7 @@ class MemoryItem:
     time: int
     text: str
     tokens: int
+    date: str = ""
 
 
 @dataclass
@@ -20,6 +21,7 @@ class Sample:
     question: str
     answer: str
     memory_bank: List[MemoryItem]
+    meta: dict[str, Any]
 
 
 def estimate_tokens(text: str) -> int:
@@ -41,15 +43,17 @@ def load_dataset(path: str) -> List[Sample]:
                     time=int(m["time"]),
                     text=m["text"],
                     tokens=int(m.get("tokens", estimate_tokens(m["text"]))),
+                    date=str(m.get("date", "")),
                 )
                 for m in raw["memory_bank"]
             ]
             samples.append(
                 Sample(
-                    qid=raw["qid"],
-                    question=raw["question"],
-                    answer=raw["answer"],
+                    qid=str(raw["qid"]),
+                    question=str(raw["question"]),
+                    answer=str(raw["answer"]),
                     memory_bank=memory_bank,
+                    meta=dict(raw.get("meta", {})),
                 )
             )
     return samples
